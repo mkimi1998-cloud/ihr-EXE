@@ -33,6 +33,27 @@ jobs:
           npm install --save-dev electron electron-builder
           npx expo install react-native-web react-dom @expo/metro-runtime
 
+      - name: Add web shim for expo-secure-store
+        shell: pwsh
+        run: |
+          $shim = @'
+          export default {
+            getValueWithKeyAsync: async (key) => {
+              try { return window.localStorage.getItem(key); } catch { return null; }
+            },
+            setValueWithKeyAsync: async (key, value) => {
+              try { window.localStorage.setItem(key, value); } catch {}
+            },
+            deleteValueWithKeyAsync: async (key) => {
+              try { window.localStorage.removeItem(key); } catch {}
+            },
+            isAvailableAsync: async () => true
+          };
+          '@
+          if (Test-Path "node_modules/expo-secure-store/build") {
+            Set-Content -Path "node_modules/expo-secure-store/build/ExpoSecureStore.web.js" -Value $shim -Encoding utf8
+          }
+
       - name: Export Expo web build & fix relative paths
         shell: pwsh
         run: |
@@ -41,6 +62,14 @@ jobs:
           $content = Get-Content $indexPath -Raw
           $content = $content -replace 'src="/', 'src="./' -replace 'href="/', 'href="./'
           Set-Content $indexPath $content -Encoding utf8
+
+          Get-ChildItem -Path "dist" -Include "*.js","*.css" -Recurse | ForEach-Object {
+            $fileContent = Get-Content $_.FullName -Raw
+            $updated = $fileContent -replace '"/assets/', '"./assets/' -replace '"/_expo/', '"./_expo/'
+            if ($updated -ne $fileContent) {
+              Set-Content -Path $_.FullName -Value $updated -Encoding utf8 -NoNewline
+            }
+          }
 
       - name: Create Electron main entry (main.js)
         shell: pwsh
@@ -92,12 +121,6 @@ jobs:
           '@ | Out-File -FilePath electron-builder.json -Encoding utf8
 
           npx electron-builder --win portable --x64 --config electron-builder.json --publish never
-
-      - name: Upload EXE artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ihr-app-windows-exe
-          path: ihr-app-main/iHR-source-clean-v34/release/*.exe
 
       - name: Publish EXE to GitHub Release
         uses: softprops/action-gh-release@v2

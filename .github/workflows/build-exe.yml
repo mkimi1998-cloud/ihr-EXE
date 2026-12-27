@@ -65,7 +65,7 @@ jobs:
           }
           "
 
-      - name: Patch App.js for Web/Electron (Map & Camera)
+      - name: Patch App.js for Web/Electron (Map, Camera, Alert)
         shell: bash
         run: |
           cat << 'EOF' > patch-app.js
@@ -134,10 +134,14 @@ jobs:
                 )}`
           );
 
-          // 4. Fix QR & Geotagging camera on Windows/macOS webcams (use front/default camera on web)
+          // 4. Fix QR & Geotagging camera preview on Web/Electron (explicit height + front camera + no QR props in photo mode)
           code = code.replace(
-            /facing=\{mode === 'qr' \? 'back' : 'front'\}/g,
-            "facing={Platform.OS === 'web' ? 'front' : (mode === 'qr' ? 'back' : 'front')}"
+            /<CameraView\s+ref=\{ref\}\s+style=\{s\.cam\}\s+facing=\{mode === 'qr' \? 'back' : 'front'\}\s+barcodeScannerSettings=\{\{ barcodeTypes: \['qr'\] \}\}\s+onBarcodeScanned=\{mode === 'qr' \? onQr : undefined\}\s*\/>/,
+            `{mode === 'qr' ? (
+                  <CameraView ref={ref} style={[s.cam, { width: '100%', height: 320 }]} facing={Platform.OS === 'web' ? 'front' : 'back'} barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={onQr} />
+                ) : (
+                  <CameraView ref={ref} style={[s.cam, { width: '100%', height: 320 }]} facing="front" />
+                )}`
           );
 
           // 5. Fix black captured photo preview on Web/Electron (do not prepend file:// on web)
@@ -146,14 +150,18 @@ jobs:
             "const finalUri = Platform.OS === 'web' ? (resized.base64 ? `data:image/jpeg;base64,${resized.base64}` : resized.uri) : (resized.uri.startsWith('file://') ? resized.uri : `file://${resized.uri}`);"
           );
 
-          // 6. Do not attach QR scanner props during Geotagging photo mode
+          // 6. Fix Hantar button doing nothing on Web/Electron (Alert.alert doesn't fire onPress on web)
           code = code.replace(
-            /barcodeScannerSettings=\{\{ barcodeTypes: \['qr'\] \}\}/,
-            "barcodeScannerSettings={mode === 'qr' ? { barcodeTypes: ['qr'] } : undefined}"
+            /Alert\.alert\('Sahkan penghantaran', `Rekod kehadiran "\$\{label\}" akan disimpan dalam sistem iHR\.`, \[\s*\{ text: 'Batal', style: 'cancel' \},\s*\{ text: 'Hantar', onPress: async \(\) => \{/,
+            `const doSendPhoto = async () => {`
+          );
+          code = code.replace(
+            /\}\s*\},\s*\]\);\s*\};\s*if \(!perm\?\.granted\)/,
+            `};\n    if (Platform.OS === 'web') {\n      if (window.confirm(\`Rekod kehadiran "\${label}" akan disimpan dalam sistem iHR.\`)) doSendPhoto();\n    } else {\n      Alert.alert('Sahkan penghantaran', \`Rekod kehadiran "\${label}" akan disimpan dalam sistem iHR.\`, [{ text: 'Batal', style: 'cancel' }, { text: 'Hantar', onPress: doSendPhoto }]);\n    }\n  };\n\n  if (!perm?.granted)`
           );
 
           fs.writeFileSync('App.js', code, 'utf8');
-          console.log('Patch complete. Has iframe:', code.includes('<iframe'), 'Has web photo fix:', code.includes('data:image/jpeg;base64'));
+          console.log('Patch complete. Has iframe:', code.includes('<iframe'), 'Has web photo fix:', code.includes('data:image/jpeg;base64'), 'Has doSendPhoto:', code.includes('doSendPhoto'));
           EOF
           node patch-app.js
 
@@ -162,7 +170,7 @@ jobs:
           EXPO_PUBLIC_ENABLE_ADMIN: "true"
         run: npx expo export --platform web
 
-      - name: Create Electron main entry (main.js with fixed port server)
+      - name: Create Electron main entry (main.js with fixed port server & CORS disabled)
         shell: bash
         run: |
           cat << 'EOF' > main.js
@@ -217,7 +225,8 @@ jobs:
               height: 800,
               webPreferences: {
                 nodeIntegration: false,
-                contextIsolation: true
+                contextIsolation: true,
+                webSecurity: false
               }
             });
 

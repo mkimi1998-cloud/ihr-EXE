@@ -1,4 +1,4 @@
-name: Build Windows EXE
+name: Build Windows Installer EXE
 
 on:
   workflow_dispatch:
@@ -57,190 +57,207 @@ jobs:
       - name: Patch App.js for Leaflet Mock Map on Web/Electron
         shell: pwsh
         run: |
-          node -e "
-            const fs = require('fs');
-            let code = fs.readFileSync('App.js', 'utf8');
+          @'
+          const fs = require('fs');
+          let code = fs.readFileSync('App.js', 'utf8');
 
-            // 1. Send coords to parent window when running inside iframe on web/Electron
-            code = code.replace(
-              'if (window.ReactNativeWebView) {\n        window.ReactNativeWebView.postMessage(JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) }));\n      }',
-              'var msg = JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) });\n      if (window.ReactNativeWebView) {\n        window.ReactNativeWebView.postMessage(msg);\n      } else if (window.parent) {\n        window.parent.postMessage(msg, \"*\");\n      }'
-            );
+          // 1. Send coords to parent window when running inside iframe on web/Electron
+          const oldSend = 'if (window.ReactNativeWebView) {\n        window.ReactNativeWebView.postMessage(JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) }));\n      }';
+          const newSend = 'var msg = JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) });\n      if (window.ReactNativeWebView) {\n        window.ReactNativeWebView.postMessage(msg);\n      } else if (window.parent) {\n        window.parent.postMessage(msg, "*");\n      }';
+          code = code.replace(oldSend, newSend);
 
-            // 2. Listen for iframe postMessage events inside AdminMockMapPanel
-            const effectAnchor = '  const applyNewCoords = (la, ln) => {';
-            const webListener = \`  useEffect(() => {
-          if (Platform.OS !== 'web') return undefined;
-          const onMsg = (event) => {
-            try {
-              const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-              if (data && typeof data.lat === 'number' && typeof data.lng === 'number') {
-                applyNewCoords(data.lat, data.lng);
-              }
-            } catch (_) {}
+          // 2. Listen for iframe postMessage events inside AdminMockMapPanel
+          const effectAnchor = '  const applyNewCoords = (la, ln) => {';
+          const webListener = [
+            "  useEffect(() => {",
+            "    if (Platform.OS !== 'web') return undefined;",
+            "    const onMsg = (event) => {",
+            "      try {",
+            "        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;",
+            "        if (data && typeof data.lat === 'number' && typeof data.lng === 'number') {",
+            "          applyNewCoords(data.lat, data.lng);",
+            "        }",
+            "      } catch (_) {}",
+            "    };",
+            "    window.addEventListener('message', onMsg);",
+            "    return () => window.removeEventListener('message', onMsg);",
+            "  }, []);",
+            ""
+          ].join('\n');
+
+          if (code.includes(effectAnchor) && !code.includes("window.addEventListener('message'")) {
+            code = code.replace(effectAnchor, webListener + effectAnchor);
+          }
+
+          // 3. Render iframe on web instead of react-native-webview
+          const oldWebView = [
+            "<View style={{ height: 250, borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#2D3348' }}>",
+            "        <WebView",
+            "          ref={webRef}",
+            "          source={{ html: mapHtml }}",
+            "          style={{ flex: 1 }}",
+            "          javaScriptEnabled",
+            "          domStorageEnabled",
+            "          nestedScrollEnabled",
+            "          onMessage={(event) => {",
+            "            try {",
+            "              const data = JSON.parse(event.nativeEvent.data);",
+            "              if (typeof data.lat === 'number' && typeof data.lng === 'number') {",
+            "                applyNewCoords(data.lat, data.lng);",
+            "              }",
+            "            } catch (_) {}",
+            "          }}",
+            "        />",
+            "      </View>"
+          ].join('\n');
+
+          const newWebView = [
+            "<View style={{ height: 250, borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#2D3348' }}>",
+            "        {Platform.OS === 'web' ? (",
+            "          <iframe",
+            "            srcDoc={mapHtml}",
+            "            style={{ width: '100%', height: '100%', border: 'none' }}",
+            '            title="Mock Location Map"',
+            "          />",
+            "        ) : (",
+            "          <WebView",
+            "            ref={webRef}",
+            "            source={{ html: mapHtml }}",
+            "            style={{ flex: 1 }}",
+            "            javaScriptEnabled",
+            "            domStorageEnabled",
+            "            nestedScrollEnabled",
+            "            onMessage={(event) => {",
+            "              try {",
+            "                const data = JSON.parse(event.nativeEvent.data);",
+            "                if (typeof data.lat === 'number' && typeof data.lng === 'number') {",
+            "                  applyNewCoords(data.lat, data.lng);",
+            "                }",
+            "              } catch (_) {}",
+            "            }}",
+            "          />",
+            "        )}",
+            "      </View>"
+          ].join('\n');
+
+          code = code.replace(oldWebView, newWebView);
+          fs.writeFileSync('App.js', code, 'utf8');
+          console.log('App.js patched successfully for web/Electron.');
+          '@ | Out-File -FilePath patch-app.js -Encoding utf8
+
+          node patch-app.js
+
+      - name: Export Expo web build (with Admin enabled)
+        env:
+          EXPO_PUBLIC_ENABLE_ADMIN: "true"
+        run: npx expo export --platform web
+
+      - name: Create Electron main entry (main.js with local server)
+        shell: pwsh
+        run: |
+          @'
+          const { app, BrowserWindow, session } = require('electron');
+          const http = require('http');
+          const fs = require('fs');
+          const path = require('path');
+
+          const distDir = path.join(__dirname, 'dist');
+          const mimeTypes = {
+            '.html': 'text/html; charset=utf-8',
+            '.js': 'application/javascript; charset=utf-8',
+            '.css': 'text/css; charset=utf-8',
+            '.json': 'application/json',
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.svg': 'image/svg+xml',
+            '.ttf': 'font/ttf',
+            '.otf': 'font/otf',
+            '.woff': 'font/woff',
+            '.woff2': 'font/woff2',
+            '.ico': 'image/x-icon'
           };
-          window.addEventListener('message', onMsg);
-          return () => window.removeEventListener('message', onMsg);
-          }, []);
-          \`;
-                  if (code.includes(effectAnchor) && !code.includes('window.addEventListener(\\'message\\'')) {
-                    code = code.replace(effectAnchor, webListener + effectAnchor);
-                  }
-      
-                  // 3. Render iframe on web instead of react-native-webview
-                  const oldWebView = \`<View style={{ height: 250, borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#2D3348' }}>
-              <WebView
-                ref={webRef}
-                source={{ html: mapHtml }}
-                style={{ flex: 1 }}
-                javaScriptEnabled
-                domStorageEnabled
-                nestedScrollEnabled
-                onMessage={(event) => {
-                  try {
-                    const data = JSON.parse(event.nativeEvent.data);
-                    if (typeof data.lat === 'number' && typeof data.lng === 'number') {
-                      applyNewCoords(data.lat, data.lng);
-                    }
-            } catch (_) {}
-          }}
-          />
-          </View>\`;
-                const newWebView = \`<View style={{ height: 250, borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#2D3348' }}>
-            {Platform.OS === 'web' ? (
-              <iframe
-                srcDoc={mapHtml}
-                style={{ width: '100%', height: '100%', border: 'none' }}
-                title=\"Mock Location Map\"
-              />
-            ) : (
-              <WebView
-                ref={webRef}
-                source={{ html: mapHtml }}
-                style={{ flex: 1 }}
-                javaScriptEnabled
-                domStorageEnabled
-                nestedScrollEnabled
-                onMessage={(event) => {
-                  try {
-                    const data = JSON.parse(event.nativeEvent.data);
-                    if (typeof data.lat === 'number' && typeof data.lng === 'number') {
-                      applyNewCoords(data.lat, data.lng);
+
+          function startServer() {
+            return new Promise((resolve) => {
+              const server = http.createServer((req, res) => {
+                const reqPath = (req.url || '/').split('?')[0];
+                let filePath = path.join(distDir, reqPath === '/' ? 'index.html' : reqPath);
+                if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+                  filePath = path.join(distDir, 'index.html');
                 }
-              } catch (_) {}
-            }}
-          />
-            )}
-          </View>\`;
-                code = code.replace(oldWebView, newWebView);
-    
-                fs.writeFileSync('App.js', code, 'utf8');
-                console.log('App.js patched successfully for web/Electron.');
-              "
-    
-          - name: Export Expo web build (with Admin enabled)
-            env:
-              EXPO_PUBLIC_ENABLE_ADMIN: "true"
-            run: npx expo export --platform web
-    
-          - name: Create Electron main entry (main.js with local server)
-            shell: pwsh
-            run: |
-              @'
-              const { app, BrowserWindow, session } = require('electron');
-              const http = require('http');
-              const fs = require('fs');
-              const path = require('path');
-    
-              const distDir = path.join(__dirname, 'dist');
-              const mimeTypes = {
-                '.html': 'text/html; charset=utf-8',
-                '.js': 'application/javascript; charset=utf-8',
-                '.css': 'text/css; charset=utf-8',
-                '.json': 'application/json',
-                '.png': 'image/png',
-                '.jpg': 'image/jpeg',
-                '.jpeg': 'image/jpeg',
-                '.svg': 'image/svg+xml',
-                '.ttf': 'font/ttf',
-                '.otf': 'font/otf',
-                '.woff': 'font/woff',
-                '.woff2': 'font/woff2',
-                '.ico': 'image/x-icon'
-              };
-    
-              function startServer() {
-                return new Promise((resolve) => {
-                  const server = http.createServer((req, res) => {
-                    const reqPath = (req.url || '/').split('?')[0];
-                    let filePath = path.join(distDir, reqPath === '/' ? 'index.html' : reqPath);
-                    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-                      filePath = path.join(distDir, 'index.html');
-                    }
-                    const ext = path.extname(filePath).toLowerCase();
-                    res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
-                    fs.createReadStream(filePath).pipe(res);
-                  });
-                  server.listen(0, '127.0.0.1', () => resolve(server));
-                });
-              }
-    
-              app.whenReady().then(async () => {
-                session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-                  callback(['media', 'geolocation', 'notifications'].includes(permission));
-                });
-    
-                const server = await startServer();
-                const { port } = server.address();
-    
-                const win = new BrowserWindow({
-                  width: 1200,
-                  height: 800,
-                  webPreferences: {
-                    nodeIntegration: false,
-                    contextIsolation: true
-                  }
-                });
-    
-                win.loadURL(`http://127.0.0.1:${port}/`);
-                win.on('closed', () => server.close());
+                const ext = path.extname(filePath).toLowerCase();
+                res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
+                fs.createReadStream(filePath).pipe(res);
               });
-    
-              app.on('window-all-closed', () => {
-                if (process.platform !== 'darwin') app.quit();
-              });
-              '@ | Out-File -FilePath main.js -Encoding utf8
-    
-          - name: Configure Electron Builder & build EXE
-            shell: pwsh
-            run: |
-              @'
-              {
-                "appId": "com.ihr.app",
-                "productName": "iHR App",
-                "directories": {
-                  "output": "release"
-                },
-                "files": [
-                  "dist/**/*",
-                  "main.js",
-                  "package.json"
-                ],
-                "extraMetadata": {
-                  "main": "main.js"
-                },
-                "win": {
-                  "icon": "assets/icon.png"
-                }
+              server.listen(0, '127.0.0.1', () => resolve(server));
+            });
+          }
+
+          app.whenReady().then(async () => {
+            session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+              callback(['media', 'geolocation', 'notifications'].includes(permission));
+            });
+
+            const server = await startServer();
+            const { port } = server.address();
+
+            const win = new BrowserWindow({
+              width: 1200,
+              height: 800,
+              webPreferences: {
+                nodeIntegration: false,
+                contextIsolation: true
               }
-              '@ | Out-File -FilePath electron-builder.json -Encoding utf8
-    
-              npx electron-builder --win portable --x64 --config electron-builder.json --publish never
-    
-          - name: Publish EXE to GitHub Release
-            uses: softprops/action-gh-release@v2
-            with:
-              tag_name: v1.0.${{ github.run_number }}
-              name: iHR App Windows EXE v1.0.${{ github.run_number }}
-              files: ihr-app-main/iHR-source-clean-v34/release/*.exe
-              generate_release_notes: true
+            });
+
+            win.loadURL(`http://127.0.0.1:${port}/`);
+            win.on('closed', () => server.close());
+          });
+
+          app.on('window-all-closed', () => {
+            if (process.platform !== 'darwin') app.quit();
+          });
+          '@ | Out-File -FilePath main.js -Encoding utf8
+
+      - name: Configure Electron Builder & build Installer EXE
+        shell: pwsh
+        run: |
+          @'
+          {
+            "appId": "com.ihr.app",
+            "productName": "iHR App",
+            "directories": {
+              "output": "release"
+            },
+            "files": [
+              "dist/**/*",
+              "main.js",
+              "package.json"
+            ],
+            "extraMetadata": {
+              "main": "main.js"
+            },
+            "win": {
+              "target": "nsis",
+              "icon": "assets/icon.png"
+            },
+            "nsis": {
+              "oneClick": false,
+              "perMachine": true,
+              "allowToChangeInstallationDirectory": true,
+              "createDesktopShortcut": true,
+              "createStartMenuShortcut": true
+            }
+          }
+          '@ | Out-File -FilePath electron-builder.json -Encoding utf8
+
+          npx electron-builder --win nsis --x64 --config electron-builder.json --publish never
+
+      - name: Publish Installer EXE to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: iHR App Windows Installer v1.0.${{ github.run_number }}
+          files: ihr-app-main/iHR-source-clean-v34/release/*.exe
+          generate_release_notes: true

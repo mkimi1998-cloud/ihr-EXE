@@ -1,4 +1,4 @@
-name: Build Windows Installer EXE
+name: Build Windows & macOS Desktop Apps
 
 on:
   workflow_dispatch:
@@ -9,8 +9,21 @@ permissions:
   contents: write
 
 jobs:
-  build-windows-exe:
-    runs-on: windows-latest
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            cli_flag: --win nsis --x64
+            release_files: ihr-app-main/iHR-source-clean-v34/release/*.exe
+          - os: macos-latest
+            platform: mac
+            cli_flag: --mac dmg
+            release_files: ihr-app-main/iHR-source-clean-v34/release/*.dmg
+
+    runs-on: ${{ matrix.os }}
 
     defaults:
       run:
@@ -34,117 +47,102 @@ jobs:
           npx expo install react-native-web react-dom @expo/metro-runtime
 
       - name: Add web shim for expo-secure-store
-        shell: pwsh
+        shell: bash
         run: |
-          $shim = @'
-          export default {
-            getValueWithKeyAsync: async (key) => {
-              try { return window.localStorage.getItem(key); } catch { return null; }
-            },
-            setValueWithKeyAsync: async (key, value) => {
-              try { window.localStorage.setItem(key, value); } catch {}
-            },
-            deleteValueWithKeyAsync: async (key) => {
-              try { window.localStorage.removeItem(key); } catch {}
-            },
-            isAvailableAsync: async () => true
-          };
-          '@
-          if (Test-Path "node_modules/expo-secure-store/build") {
-            Set-Content -Path "node_modules/expo-secure-store/build/ExpoSecureStore.web.js" -Value $shim -Encoding utf8
-          }
-
-      - name: Patch App.js for Leaflet Mock Map on Web/Electron
-        shell: pwsh
-        run: |
-          @'
+          node -e "
           const fs = require('fs');
-          let code = fs.readFileSync('App.js', 'utf8');
+          const dir = 'node_modules/expo-secure-store/build';
+          if (fs.existsSync(dir)) {
+            const shim = [
+              'export default {',
+              '  getValueWithKeyAsync: async (key) => { try { return window.localStorage.getItem(key); } catch { return null; } },',
+              '  setValueWithKeyAsync: async (key, value) => { try { window.localStorage.setItem(key, value); } catch {} },',
+              '  deleteValueWithKeyAsync: async (key) => { try { window.localStorage.removeItem(key); } catch {} },',
+              '  isAvailableAsync: async () => true',
+              '};'
+            ].join('\n');
+            fs.writeFileSync(dir + '/ExpoSecureStore.web.js', shim, 'utf8');
+          }
+          "
 
-          // 1. Send coords to parent window when running inside iframe on web/Electron
-          const oldSend = 'if (window.ReactNativeWebView) {\n        window.ReactNativeWebView.postMessage(JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) }));\n      }';
-          const newSend = 'var msg = JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) });\n      if (window.ReactNativeWebView) {\n        window.ReactNativeWebView.postMessage(msg);\n      } else if (window.parent) {\n        window.parent.postMessage(msg, "*");\n      }';
-          code = code.replace(oldSend, newSend);
+      - name: Patch App.js for Web/Electron (Map & Camera)
+        shell: bash
+        run: |
+          cat << 'EOF' > patch-app.js
+          const fs = require('fs');
+          let code = fs.readFileSync('App.js', 'utf8').replace(/\r\n/g, '\n');
 
-          // 2. Listen for iframe postMessage events inside AdminMockMapPanel
-          const effectAnchor = '  const applyNewCoords = (la, ln) => {';
-          const webListener = [
-            "  useEffect(() => {",
-            "    if (Platform.OS !== 'web') return undefined;",
-            "    const onMsg = (event) => {",
-            "      try {",
-            "        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;",
-            "        if (data && typeof data.lat === 'number' && typeof data.lng === 'number') {",
-            "          applyNewCoords(data.lat, data.lng);",
-            "        }",
-            "      } catch (_) {}",
-            "    };",
-            "    window.addEventListener('message', onMsg);",
-            "    return () => window.removeEventListener('message', onMsg);",
-            "  }, []);",
-            ""
-          ].join('\n');
+          // 1. Send Leaflet map coords to parent window inside iframe
+          const newSend = `var msg = JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) });
+                if (window.ReactNativeWebView) {
+                  window.ReactNativeWebView.postMessage(msg);
+                } else if (window.parent) {
+                  window.parent.postMessage(msg, "*");
+                }`;
+          code = code.replace(
+            /if\s*\(\s*window\.ReactNativeWebView\s*\)\s*\{\s*window\.ReactNativeWebView\.postMessage\(JSON\.stringify\(\{\s*lat:\s*Number\(la\.toFixed\(6\)\),\s*lng:\s*Number\(ln\.toFixed\(6\)\)\s*\}\)\);\s*\}/,
+            newSend
+          );
 
+          // 2. Listen for iframe postMessage inside AdminMockMapPanel
+          const effectAnchor = 'const applyNewCoords = (la, ln) => {';
+          const webListener = `useEffect(() => {
+            if (Platform.OS !== 'web') return undefined;
+            const onMsg = (event) => {
+              try {
+                const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+                if (data && typeof data.lat === 'number' && typeof data.lng === 'number') {
+                  applyNewCoords(data.lat, data.lng);
+                }
+              } catch (_) {}
+            };
+            window.addEventListener('message', onMsg);
+            return () => window.removeEventListener('message', onMsg);
+          }, []);
+
+          `;
           if (code.includes(effectAnchor) && !code.includes("window.addEventListener('message'")) {
             code = code.replace(effectAnchor, webListener + effectAnchor);
           }
 
-          // 3. Render iframe on web instead of react-native-webview
-          const oldWebView = [
-            "<View style={{ height: 250, borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#2D3348' }}>",
-            "        <WebView",
-            "          ref={webRef}",
-            "          source={{ html: mapHtml }}",
-            "          style={{ flex: 1 }}",
-            "          javaScriptEnabled",
-            "          domStorageEnabled",
-            "          nestedScrollEnabled",
-            "          onMessage={(event) => {",
-            "            try {",
-            "              const data = JSON.parse(event.nativeEvent.data);",
-            "              if (typeof data.lat === 'number' && typeof data.lng === 'number') {",
-            "                applyNewCoords(data.lat, data.lng);",
-            "              }",
-            "            } catch (_) {}",
-            "          }}",
-            "        />",
-            "      </View>"
-          ].join('\n');
+          // 3. Replace <WebView ... /> inside AdminMockMapPanel with <iframe> on web
+          code = code.replace(
+            /<WebView\s+ref=\{webRef\}\s+source=\{\{\s*html:\s*mapHtml\s*\}\}[\s\S]*?\/>/,
+            `{Platform.OS === 'web' ? (
+                  <iframe
+                    srcDoc={mapHtml}
+                    style={{ width: '100%', height: '100%', border: 'none' }}
+                    title="Mock Location Map"
+                  />
+                ) : (
+                  <WebView
+                    ref={webRef}
+                    source={{ html: mapHtml }}
+                    style={{ flex: 1 }}
+                    javaScriptEnabled
+                    domStorageEnabled
+                    nestedScrollEnabled
+                    onMessage={(event) => {
+                      try {
+                        const data = JSON.parse(event.nativeEvent.data);
+                        if (typeof data.lat === 'number' && typeof data.lng === 'number') {
+                          applyNewCoords(data.lat, data.lng);
+                        }
+                      } catch (_) {}
+                    }}
+                  />
+                )}`
+          );
 
-          const newWebView = [
-            "<View style={{ height: 250, borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#2D3348' }}>",
-            "        {Platform.OS === 'web' ? (",
-            "          <iframe",
-            "            srcDoc={mapHtml}",
-            "            style={{ width: '100%', height: '100%', border: 'none' }}",
-            '            title="Mock Location Map"',
-            "          />",
-            "        ) : (",
-            "          <WebView",
-            "            ref={webRef}",
-            "            source={{ html: mapHtml }}",
-            "            style={{ flex: 1 }}",
-            "            javaScriptEnabled",
-            "            domStorageEnabled",
-            "            nestedScrollEnabled",
-            "            onMessage={(event) => {",
-            "              try {",
-            "                const data = JSON.parse(event.nativeEvent.data);",
-            "                if (typeof data.lat === 'number' && typeof data.lng === 'number') {",
-            "                  applyNewCoords(data.lat, data.lng);",
-            "                }",
-            "              } catch (_) {}",
-            "            }}",
-            "          />",
-            "        )}",
-            "      </View>"
-          ].join('\n');
+          // 4. Fix QR & Geotagging camera on Windows/macOS webcams (use front/default camera on web)
+          code = code.replace(
+            /facing=\{mode === 'qr' \? 'back' : 'front'\}/g,
+            "facing={Platform.OS === 'web' ? 'front' : (mode === 'qr' ? 'back' : 'front')}"
+          );
 
-          code = code.replace(oldWebView, newWebView);
           fs.writeFileSync('App.js', code, 'utf8');
-          console.log('App.js patched successfully for web/Electron.');
-          '@ | Out-File -FilePath patch-app.js -Encoding utf8
-
+          console.log('Patch complete. Has iframe:', code.includes('<iframe'));
+          EOF
           node patch-app.js
 
       - name: Export Expo web build (with Admin enabled)
@@ -153,9 +151,9 @@ jobs:
         run: npx expo export --platform web
 
       - name: Create Electron main entry (main.js with local server)
-        shell: pwsh
+        shell: bash
         run: |
-          @'
+          cat << 'EOF' > main.js
           const { app, BrowserWindow, session } = require('electron');
           const http = require('http');
           const fs = require('fs');
@@ -218,12 +216,14 @@ jobs:
           app.on('window-all-closed', () => {
             if (process.platform !== 'darwin') app.quit();
           });
-          '@ | Out-File -FilePath main.js -Encoding utf8
+          EOF
 
-      - name: Configure Electron Builder & build Installer EXE
-        shell: pwsh
+      - name: Configure Electron Builder & build package
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          @'
+          cat << 'EOF' > electron-builder.json
           {
             "appId": "com.ihr.app",
             "productName": "iHR App",
@@ -248,16 +248,21 @@ jobs:
               "allowToChangeInstallationDirectory": true,
               "createDesktopShortcut": true,
               "createStartMenuShortcut": true
+            },
+            "mac": {
+              "target": "dmg",
+              "icon": "assets/icon.png",
+              "category": "public.app-category.business"
             }
           }
-          '@ | Out-File -FilePath electron-builder.json -Encoding utf8
+          EOF
 
-          npx electron-builder --win nsis --x64 --config electron-builder.json --publish never
+          npx electron-builder ${{ matrix.cli_flag }} --config electron-builder.json --publish never
 
-      - name: Publish Installer EXE to GitHub Release
+      - name: Publish Installer to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: iHR App Windows Installer v1.0.${{ github.run_number }}
-          files: ihr-app-main/iHR-source-clean-v34/release/*.exe
+          name: iHR App Desktop v1.0.${{ github.run_number }}
+          files: ${{ matrix.release_files }}
           generate_release_notes: true

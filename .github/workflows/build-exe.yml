@@ -140,8 +140,20 @@ jobs:
             "facing={Platform.OS === 'web' ? 'front' : (mode === 'qr' ? 'back' : 'front')}"
           );
 
+          // 5. Fix black captured photo preview on Web/Electron (do not prepend file:// on web)
+          code = code.replace(
+            /const finalUri = resized\.uri\.startsWith\('file:\/\/'\) \? resized\.uri : `file:\/\/\$\{resized\.uri\}`;/,
+            "const finalUri = Platform.OS === 'web' ? (resized.base64 ? `data:image/jpeg;base64,${resized.base64}` : resized.uri) : (resized.uri.startsWith('file://') ? resized.uri : `file://${resized.uri}`);"
+          );
+
+          // 6. Do not attach QR scanner props during Geotagging photo mode
+          code = code.replace(
+            /barcodeScannerSettings=\{\{ barcodeTypes: \['qr'\] \}\}/,
+            "barcodeScannerSettings={mode === 'qr' ? { barcodeTypes: ['qr'] } : undefined}"
+          );
+
           fs.writeFileSync('App.js', code, 'utf8');
-          console.log('Patch complete. Has iframe:', code.includes('<iframe'));
+          console.log('Patch complete. Has iframe:', code.includes('<iframe'), 'Has web photo fix:', code.includes('data:image/jpeg;base64'));
           EOF
           node patch-app.js
 

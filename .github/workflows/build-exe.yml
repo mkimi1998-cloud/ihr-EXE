@@ -5,6 +5,9 @@ on:
   push:
     branches: [ main ]
 
+permissions:
+  contents: write
+
 jobs:
   build-windows-exe:
     runs-on: windows-latest
@@ -30,8 +33,14 @@ jobs:
           npm install --save-dev electron electron-builder
           npx expo install react-native-web react-dom @expo/metro-runtime
 
-      - name: Export Expo web build
-        run: npx expo export --platform web
+      - name: Export Expo web build & fix relative paths
+        shell: pwsh
+        run: |
+          npx expo export --platform web
+          $indexPath = "dist/index.html"
+          $content = Get-Content $indexPath -Raw
+          $content = $content -replace 'src="/', 'src="./' -replace 'href="/', 'href="./'
+          Set-Content $indexPath $content -Encoding utf8
 
       - name: Create Electron main entry (main.js)
         shell: pwsh
@@ -89,3 +98,11 @@ jobs:
         with:
           name: ihr-app-windows-exe
           path: ihr-app-main/iHR-source-clean-v34/release/*.exe
+
+      - name: Publish EXE to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: iHR App Windows EXE v1.0.${{ github.run_number }}
+          files: ihr-app-main/iHR-source-clean-v34/release/*.exe
+          generate_release_notes: true

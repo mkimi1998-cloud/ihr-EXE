@@ -134,14 +134,14 @@ jobs:
                 )}`
           );
 
-          // 4. Fix QR & Geotagging camera preview on Web/Electron (explicit height + front camera + no QR props in photo mode)
+          // 4. Fix QR & Geotagging camera preview on Web/Electron (no extra curly braces inside ternary)
           code = code.replace(
             /<CameraView\s+ref=\{ref\}\s+style=\{s\.cam\}\s+facing=\{mode === 'qr' \? 'back' : 'front'\}\s+barcodeScannerSettings=\{\{ barcodeTypes: \['qr'\] \}\}\s+onBarcodeScanned=\{mode === 'qr' \? onQr : undefined\}\s*\/>/,
-            `{mode === 'qr' ? (
+            `mode === 'qr' ? (
                   <CameraView ref={ref} style={[s.cam, { width: '100%', height: 320 }]} facing={Platform.OS === 'web' ? 'front' : 'back'} barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={onQr} />
                 ) : (
                   <CameraView ref={ref} style={[s.cam, { width: '100%', height: 320 }]} facing="front" />
-                )}`
+                )`
           );
 
           // 5. Fix black captured photo preview on Web/Electron (do not prepend file:// on web)

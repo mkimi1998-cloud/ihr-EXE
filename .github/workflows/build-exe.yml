@@ -1,0 +1,76 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    defaults:
+      run:
+        working-directory: iHR-source-clean-v34
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install project dependencies
+        run: npm install
+
+      - name: Install Electron & web export dependencies
+        run: |
+          npm install --save-dev electron electron-builder
+          npx expo install react-native-web react-dom @expo/metro-runtime
+
+      - name: Export Expo web build
+        run: npx expo export --platform web
+
+      - name: Create Electron main entry (main.js)
+        shell: pwsh
+        run: |
+          @'
+          const { app, BrowserWindow } = require('electron');
+          const path = require('path');
+
+          function createWindow() {
+            const win = new BrowserWindow({
+              width: 1200,
+              height: 800,
+              webPreferences: {
+                nodeIntegration: false,
+                contextIsolation: true
+              }
+            });
+            win.loadFile(path.join(__dirname, 'dist', 'index.html'));
+          }
+
+          app.whenReady().then(createWindow);
+          app.on('window-all-closed', () => {
+            if (process.platform !== 'darwin') app.quit();
+          });
+          '@ | Out-File -FilePath main.js -Encoding utf8
+
+      - name: Configure Electron Builder & build EXE
+        shell: pwsh
+        run: |
+          npx electron-builder --win portable --x64 `
+            -c.appId="com.ihr.app" `
+            -c.productName="iHR App" `
+            -c.directories.output="release" `
+            -c.files="dist/**/*,main.js,package.json" `
+            -c.extraMetadata.main="main.js" `
+            -c.win.icon="assets/icon.png"
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ihr-app-windows-exe
+          path: iHR-source-clean-v34/release/*.exe

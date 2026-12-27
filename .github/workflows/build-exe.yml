@@ -61,13 +61,28 @@ jobs:
       - name: Configure Electron Builder & build EXE
         shell: pwsh
         run: |
-          npx electron-builder --win portable --x64 `
-            -c.appId="com.ihr.app" `
-            -c.productName="iHR App" `
-            -c.directories.output="release" `
-            -c.files="dist/**/*,main.js,package.json" `
-            -c.extraMetadata.main="main.js" `
-            -c.win.icon="assets/icon.png"
+          @'
+          {
+            "appId": "com.ihr.app",
+            "productName": "iHR App",
+            "directories": {
+              "output": "release"
+            },
+            "files": [
+              "dist/**/*",
+              "main.js",
+              "package.json"
+            ],
+            "extraMetadata": {
+              "main": "main.js"
+            },
+            "win": {
+              "icon": "assets/icon.png"
+            }
+          }
+          '@ | Out-File -FilePath electron-builder.json -Encoding utf8
+
+          npx electron-builder --win portable --x64 --config electron-builder.json --publish never
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4

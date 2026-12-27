@@ -54,7 +54,94 @@ jobs:
             Set-Content -Path "node_modules/expo-secure-store/build/ExpoSecureStore.web.js" -Value $shim -Encoding utf8
           }
 
-      - name: Export Expo web build
+      - name: Patch App.js for Leaflet Mock Map on Web/Electron
+        shell: pwsh
+        run: |
+          node -e "
+            const fs = require('fs');
+            let code = fs.readFileSync('App.js', 'utf8');
+
+            // 1. Send coords to parent window when running inside iframe on web/Electron
+            code = code.replace(
+              'if (window.ReactNativeWebView) {\n        window.ReactNativeWebView.postMessage(JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) }));\n      }',
+              'var msg = JSON.stringify({ lat: Number(la.toFixed(6)), lng: Number(ln.toFixed(6)) });\n      if (window.ReactNativeWebView) {\n        window.ReactNativeWebView.postMessage(msg);\n      } else if (window.parent) {\n        window.parent.postMessage(msg, \"*\");\n      }'
+            );
+
+            // 2. Listen for iframe postMessage events inside AdminMockMapPanel
+            const effectAnchor = '  const applyNewCoords = (la, ln) => {';
+            const webListener = \`  useEffect(() => {
+    if (Platform.OS !== 'web') return undefined;
+    const onMsg = (event) => {
+      try {
+        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (data && typeof data.lat === 'number' && typeof data.lng === 'number') {
+          applyNewCoords(data.lat, data.lng);
+        }
+      } catch (_) {}
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+\`;
+            if (code.includes(effectAnchor) && !code.includes('window.addEventListener(\\'message\\'')) {
+              code = code.replace(effectAnchor, webListener + effectAnchor);
+            }
+
+            // 3. Render iframe on web instead of react-native-webview
+            const oldWebView = \`<View style={{ height: 250, borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#2D3348' }}>
+        <WebView
+          ref={webRef}
+          source={{ html: mapHtml }}
+          style={{ flex: 1 }}
+          javaScriptEnabled
+          domStorageEnabled
+          nestedScrollEnabled
+          onMessage={(event) => {
+            try {
+              const data = JSON.parse(event.nativeEvent.data);
+              if (typeof data.lat === 'number' && typeof data.lng === 'number') {
+                applyNewCoords(data.lat, data.lng);
+              }
+            } catch (_) {}
+          }}
+        />
+      </View>\`;
+            const newWebView = \`<View style={{ height: 250, borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#2D3348' }}>
+        {Platform.OS === 'web' ? (
+          <iframe
+            srcDoc={mapHtml}
+            style={{ width: '100%', height: '100%', border: 'none' }}
+            title=\"Mock Location Map\"
+          />
+        ) : (
+          <WebView
+            ref={webRef}
+            source={{ html: mapHtml }}
+            style={{ flex: 1 }}
+            javaScriptEnabled
+            domStorageEnabled
+            nestedScrollEnabled
+            onMessage={(event) => {
+              try {
+                const data = JSON.parse(event.nativeEvent.data);
+                if (typeof data.lat === 'number' && typeof data.lng === 'number') {
+                  applyNewCoords(data.lat, data.lng);
+                }
+              } catch (_) {}
+            }}
+          />
+        )}
+      </View>\`;
+            code = code.replace(oldWebView, newWebView);
+
+            fs.writeFileSync('App.js', code, 'utf8');
+            console.log('App.js patched successfully for web/Electron.');
+          "
+
+      - name: Export Expo web build (with Admin enabled)
+        env:
+          EXPO_PUBLIC_ENABLE_ADMIN: "true"
         run: npx expo export --platform web
 
       - name: Create Electron main entry (main.js with local server)

@@ -164,6 +164,31 @@ jobs:
           console.log('Patch complete. Has iframe:', code.includes('<iframe'), 'Has web photo fix:', code.includes('data:image/jpeg;base64'), 'Has doSendPhoto:', code.includes('doSendPhoto'));
           EOF
           node patch-app.js
+          
+      - name: Patch src/api.js for persistent web login
+        shell: bash
+        run: |
+          cat << 'EOF' > patch-api.js
+          const fs = require('fs');
+          let api = fs.readFileSync('src/api.js', 'utf8').replace(/\r\n/g, '\n');
+
+          // Replace SecureStore calls inside src/api.js with a localStorage wrapper on web
+          const webStore = `const _Store = Platform.OS === 'web' ? {
+            getItemAsync: async (k) => { try { return window.localStorage.getItem(k); } catch { return null; } },
+            setItemAsync: async (k, v) => { try { window.localStorage.setItem(k, String(v)); } catch {} },
+            deleteItemAsync: async (k) => { try { window.localStorage.removeItem(k); } catch {} },
+          } : SecureStore;`;
+
+          api = api.replace(
+            "import * as SecureStore from 'expo-secure-store';",
+            "import * as SecureStore from 'expo-secure-store';\n" + webStore
+          );
+          api = api.replace(/SecureStore\./g, '_Store.');
+
+          fs.writeFileSync('src/api.js', api, 'utf8');
+          console.log('src/api.js patched for persistent localStorage on web.');
+          EOF
+          node patch-api.js
 
       - name: Export Expo web build (with Admin enabled)
         env:
